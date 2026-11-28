@@ -19,6 +19,7 @@ import {
   saveProductSaleSettings,
   type SaleMode,
 } from "./lib/productSettings";
+import { matchesAny } from "./lib/search";
 import { Badge, Button, Card, Input, Modal, PageHeader, ScreenFallback, Select } from "./ui";
 import type { DashboardStats } from "./features/dashboard/Dashboard";
 
@@ -41,6 +42,7 @@ interface DaySaleItem {
   activeQty: number;
   weight: number | null;
   unitPrice: number;
+  discountPercent?: number;
   lineTotal: number;
   imei?: string;
 }
@@ -100,7 +102,24 @@ interface Supplier {
 }
 
 interface CartItem {
-  product: Product; qty: number; weight?: number;
+  product: Product;
+  qty: number;
+  weight?: number;
+  /** Descuento porcentual de la línea (0–100). */
+  discountPercent: number;
+}
+
+function cartLineGross(item: CartItem): number {
+  return item.product.sellPrice * item.qty;
+}
+
+function cartLineDiscount(item: CartItem): number {
+  const pct = Math.min(100, Math.max(0, Number(item.discountPercent) || 0));
+  return cartLineGross(item) * (pct / 100);
+}
+
+function cartLineTotal(item: CartItem): number {
+  return Math.round((cartLineGross(item) - cartLineDiscount(item)) * 100) / 100;
 }
 
 interface PosTicket {
@@ -356,8 +375,17 @@ function openCashDrawer() {
 
 type SaleReceipt = {
   code: string;
-  items: { name: string; qty: number; weight?: number; unitPrice?: number; lineTotal: number; imei?: string }[];
+  items: {
+    name: string;
+    qty: number;
+    weight?: number;
+    unitPrice?: number;
+    discountPercent?: number;
+    lineTotal: number;
+    imei?: string;
+  }[];
   total: number;
+  discountTotal?: number;
   paid: number;
   change: number;
   payment: PaymentMethod | string;
@@ -372,17 +400,24 @@ type SaleReceipt = {
 function daySaleToReceipt(sale: DaySale): SaleReceipt {
   const items = sale.items.map(item => ({
     name: item.productName,
-    qty: item.qty,
+    qty: item.activeQty > 0 ? item.activeQty : item.qty,
     weight: item.weight ?? undefined,
     unitPrice: item.unitPrice,
+    discountPercent: item.discountPercent || 0,
     lineTotal: item.lineTotal,
     imei: item.imei || undefined,
   }));
   const total = items.reduce((sum, item) => sum + item.lineTotal, 0);
+  const discountTotal = items.reduce((sum, item) => {
+    const gross = (item.unitPrice ?? 0) * item.qty;
+    const pct = item.discountPercent || 0;
+    return sum + gross * (pct / 100);
+  }, 0);
   return {
     code: sale.ticket,
     items,
     total,
+    discountTotal,
     paid: total,
     change: 0,
     payment: sale.payment,
@@ -412,14 +447,22 @@ function printSaleTicket(sale: SaleReceipt) {
     .map(i => {
       const qtyLabel = i.weight != null ? `${i.qty} kg` : String(i.qty);
       const unit = i.unitPrice ?? (i.qty ? i.lineTotal / i.qty : i.lineTotal);
+      const disc = i.discountPercent && i.discountPercent > 0
+        ? `<div class="meta">Desc. ${i.discountPercent}%</div>`
+        : "";
       const imei = i.imei ? `<div class="meta">${escapeHtml(formatStoredImei(i.imei))}</div>` : "";
       return `<tr>
         <td class="qty">${escapeHtml(qtyLabel)}</td>
-        <td>${escapeHtml(i.name)}<div class="meta">${fmt(unit)} c/u</div>${imei}</td>
+        <td>${escapeHtml(i.name)}<div class="meta">${fmt(unit)} c/u</div>${disc}${imei}</td>
         <td class="r">${fmt(i.lineTotal)}</td>
       </tr>`;
     })
     .join("");
+  const discountTotal = sale.discountTotal
+    ?? sale.items.reduce((sum, item) => {
+      const gross = (item.unitPrice ?? 0) * item.qty;
+      return sum + gross * ((item.discountPercent || 0) / 100);
+    }, 0);
   const when = sale.soldAt
     ? new Date(sale.soldAt).toLocaleString("es-CO")
     : new Date().toLocaleString("es-CO");
@@ -477,6 +520,7 @@ function printSaleTicket(sale: SaleReceipt) {
     </table>
     <div class="line"></div>
     <table>
+      ${discountTotal > 0 ? `<tr><td>Descuentos</td><td class="r">-${fmt(discountTotal)}</td></tr>` : ""}
       <tr class="tot"><td>TOTAL</td><td class="r">${fmt(sale.total)}</td></tr>
       ${tpl.showPayment ? `<tr><td>Pago (${escapeHtml(paymentText)})</td><td class="r">${fmt(sale.paid)}</td></tr>` : ""}
       ${tpl.showChange ? `<tr><td>Cambio</td><td class="r">${fmt(sale.change)}</td></tr>` : ""}
@@ -672,7 +716,7 @@ function Productos({ products, setProducts, categories, setCategories, movements
   const filterOpts = ["Todas", ...categories.map(c => c.name)];
   const filtered = products.filter(p =>
     (catFilter === "Todas" || p.category === catFilter) &&
-    (p.name.toLowerCase().includes(search.toLowerCase()) || p.code.includes(search))
+    matchesAny(search, p.name, p.code)
   );
 
   const openCreate = () => {
@@ -849,7 +893,7 @@ function Productos({ products, setProducts, categories, setCategories, movements
       )}
 
       <div className="flex gap-3 flex-wrap">
-        <Input placeholder="Buscar por nombre o código..." value={search} onChange={e => setSearch(e.target.value)} className="w-full sm:w-72" />
+        <Input placeholder="Buscar nombre o código (usa % ej. %leche)" value={search} onChange={e => setSearch(e.target.value)} className="w-full sm:w-72" />
         <Select value={catFilter} onChange={e => setCatFilter(e.target.value)}>
           {filterOpts.map(c => <option key={c}>{c}</option>)}
         </Select>
@@ -1006,14 +1050,16 @@ function Inventario({ products, setProducts, movements, setMovements }: {
 }) {
   const [tab, setTab] = useState<"stock" | "ajustes" | "movimientos" | "kardex">("stock");
   const [search, setSearch] = useState("");
+  const [adjustSearch, setAdjustSearch] = useState("");
+  const [kardexSearch, setKardexSearch] = useState("");
   const [adjust, setAdjust] = useState({ productId: "", qty: "", reason: "", mode: "set" as "set" | "delta" });
   const [adjustError, setAdjustError] = useState("");
   const [kardexId, setKardexId] = useState<string>("");
 
   const inventoried = products.filter(p => p.tracksInventory);
-  const filteredStock = inventoried.filter(p =>
-    p.name.toLowerCase().includes(search.toLowerCase()) || p.code.includes(search)
-  );
+  const filteredStock = inventoried.filter(p => matchesAny(search, p.name, p.code));
+  const adjustProducts = inventoried.filter(p => matchesAny(adjustSearch, p.name, p.code));
+  const kardexProducts = inventoried.filter(p => matchesAny(kardexSearch, p.name, p.code));
 
   const applyAdjust = async () => {
     const productId = Number(adjust.productId);
@@ -1032,6 +1078,7 @@ function Inventario({ products, setProducts, movements, setMovements }: {
       setProducts(normalizeProducts(await api<Product[]>("/products")));
       setMovements(await api<InventoryMovement[]>("/inventory/movements"));
       setAdjust({ productId: "", qty: "", reason: "", mode: "set" });
+      setAdjustSearch("");
     } catch (err) {
       setAdjustError(err instanceof ApiError ? err.message : "No pudimos registrar el ajuste.");
     }
@@ -1104,8 +1151,8 @@ function Inventario({ products, setProducts, movements, setMovements }: {
 
       {tab === "stock" && (
         <>
-          <Input placeholder="Buscar producto..." value={search} onChange={e => setSearch(e.target.value)} className="w-full sm:w-72" />
-          <p className="text-xs text-slate-400">Solo productos que llevan inventario (unidad o granel con inventario).</p>
+          <Input placeholder="Buscar nombre o código (usa % ej. %arroz)" value={search} onChange={e => setSearch(e.target.value)} className="w-full sm:w-72" />
+          <p className="text-xs text-slate-400">Solo productos que llevan inventario (unidad o granel con inventario). Usa % como comodín.</p>
           <Card className="overflow-hidden">
             <table className="w-full text-sm">
               <thead>
@@ -1138,14 +1185,32 @@ function Inventario({ products, setProducts, movements, setMovements }: {
         <Card className="p-5 max-w-xl">
           <h2 className="font-bold text-slate-800 mb-4">Ajuste de inventario</h2>
           <div className="flex flex-col gap-3">
+            <Input
+              label="Buscar producto"
+              placeholder="Parte del nombre o código (usa % ej. %leche)"
+              value={adjustSearch}
+              onChange={e => {
+                const value = e.target.value;
+                setAdjustSearch(value);
+                const matches = inventoried.filter(p => matchesAny(value, p.name, p.code));
+                if (matches.length === 1) {
+                  setAdjust(prev => ({ ...prev, productId: String(matches[0].id) }));
+                } else if (adjust.productId && !matches.some(p => String(p.id) === adjust.productId)) {
+                  setAdjust(prev => ({ ...prev, productId: "" }));
+                }
+              }}
+            />
             <Select label="Producto" value={adjust.productId} onChange={e => setAdjust({ ...adjust, productId: e.target.value })}>
-              <option value="">Seleccionar producto…</option>
-              {inventoried.map(p => (
+              <option value="">{adjustSearch.trim() ? "Sin coincidencias…" : "Seleccionar producto…"}</option>
+              {adjustProducts.map(p => (
                 <option key={p.id} value={p.id}>
                   {p.code} — {p.name} (stock {p.stock}{p.saleMode === "granel" ? " kg" : ""})
                 </option>
               ))}
             </Select>
+            {adjustSearch.trim() && (
+              <p className="text-xs text-slate-400">{adjustProducts.length} producto{adjustProducts.length === 1 ? "" : "s"} encontrado{adjustProducts.length === 1 ? "" : "s"}</p>
+            )}
             <Select label="Tipo de ajuste" value={adjust.mode} onChange={e => setAdjust({ ...adjust, mode: e.target.value as "set" | "delta" })}>
               <option value="set">Fijar cantidad absoluta</option>
               <option value="delta">Sumar / restar cantidad</option>
@@ -1199,9 +1264,21 @@ function Inventario({ products, setProducts, movements, setMovements }: {
       {tab === "kardex" && (
         <div className="flex flex-col gap-4">
           <div className="flex gap-3 items-end flex-wrap">
+            <Input
+              label="Buscar producto"
+              placeholder="Parte del nombre o código (usa %)"
+              value={kardexSearch}
+              onChange={e => {
+                const value = e.target.value;
+                setKardexSearch(value);
+                const matches = inventoried.filter(p => matchesAny(value, p.name, p.code));
+                if (matches.length === 1) setKardexId(String(matches[0].id));
+              }}
+              className="w-full sm:w-64"
+            />
             <Select label="Producto" value={kardexId} onChange={e => setKardexId(e.target.value)} className="w-full sm:min-w-72 sm:w-auto">
-              <option value="">Seleccionar producto…</option>
-              {inventoried.map(p => <option key={p.id} value={p.id}>{p.code} — {p.name}</option>)}
+              <option value="">{kardexSearch.trim() ? "Sin coincidencias…" : "Seleccionar producto…"}</option>
+              {kardexProducts.map(p => <option key={p.id} value={p.id}>{p.code} — {p.name}</option>)}
             </Select>
             <Button variant="secondary" onClick={exportKardex} disabled={!kardexId}>Exportar kardex</Button>
           </div>
@@ -1246,7 +1323,7 @@ function Clientes({ clients, setClients }: { clients: Client[]; setClients: (c: 
   const [search, setSearch] = useState("");
 
   const filtered = clients.filter(c =>
-    c.name.toLowerCase().includes(search.toLowerCase()) || c.phone.includes(search)
+    matchesAny(search, c.name, c.phone, c.idNumber, c.email)
   );
 
   const addClient = async () => {
@@ -1297,7 +1374,7 @@ function Clientes({ clients, setClients }: { clients: Client[]; setClients: (c: 
   return (
     <div className="p-4 sm:p-6 flex flex-col gap-5">
       <PageHeader title="Clientes" subtitle={`${clients.length} clientes`} actions={<Button onClick={() => setShowModal(true)}>+ Agregar cliente</Button>} />
-      <Input placeholder="Buscar por nombre o teléfono..." value={search} onChange={e => setSearch(e.target.value)} className="w-full sm:w-72" />
+      <Input placeholder="Buscar nombre, cédula o teléfono (usa %)" value={search} onChange={e => setSearch(e.target.value)} className="w-full sm:w-72" />
       <Card className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead><tr className="bg-slate-50 border-b border-slate-100">
@@ -1522,6 +1599,7 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
   const [tickets, setTickets] = useState<PosTicket[]>(() => [createTicket(1)]);
   const [activeId, setActiveId] = useState(tickets[0].id);
   const [search, setSearch] = useState("");
+  const [clientSearch, setClientSearch] = useState("");
   const [weight, setWeight] = useState("");
   const [showCheckout, setShowCheckout] = useState(false);
   const [checkoutImeis, setCheckoutImeis] = useState<Record<number, ImeiPair[]>>({});
@@ -1580,9 +1658,13 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
     });
   };
 
-  const filtered = search.length > 1
-    ? products.filter(p => p.name.toLowerCase().includes(search.toLowerCase()) || p.code === search)
+  const filtered = search.trim().length > 0
+    ? products.filter(p => matchesAny(search, p.name, p.code) || p.code === search.trim())
     : [];
+  const filteredClients = clients.filter(c =>
+    matchesAny(clientSearch, c.name, c.idNumber, c.phone)
+  );
+  const selectedClient = clientId ? clients.find(c => c.id === clientId) : undefined;
 
   const addToCart = (p: Product, weightKg?: number) => {
     const isBulk = p.saleMode === "granel";
@@ -1592,7 +1674,7 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
       const ex = t.cart.find(i => i.product.id === p.id);
       const cart = ex
         ? t.cart.map(i => i.product.id === p.id ? { ...i, qty: i.qty + qty } : i)
-        : [...t.cart, { product: p, qty, weight: isBulk ? qty : undefined }];
+        : [...t.cart, { product: p, qty, weight: isBulk ? qty : undefined, discountPercent: 0 }];
       return { cart };
     });
     setSearch("");
@@ -1601,7 +1683,17 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
   const removeFromCart = (id: number) =>
     updateActive(t => ({ cart: t.cart.filter(i => i.product.id !== id) }));
 
-  const total = cart.reduce((s, i) => s + i.product.sellPrice * i.qty, 0);
+  const setLineDiscount = (productId: number, value: string) => {
+    const parsed = Number(value);
+    const discountPercent = Number.isFinite(parsed) ? Math.min(100, Math.max(0, parsed)) : 0;
+    updateActive(t => ({
+      cart: t.cart.map(i => i.product.id === productId ? { ...i, discountPercent } : i),
+    }));
+  };
+
+  const subtotal = cart.reduce((s, i) => s + cartLineGross(i), 0);
+  const discountTotal = cart.reduce((s, i) => s + cartLineDiscount(i), 0);
+  const total = cart.reduce((s, i) => s + cartLineTotal(i), 0);
   const mixTotal = ["efectivo", "tarjeta", "transferencia", "credito"].reduce(
     (sum, key) => sum + (Number(mixAmounts[key as keyof typeof mixAmounts]) || 0),
     0,
@@ -1780,6 +1872,7 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
             productId: item.product.id,
             qty: item.qty,
             weight: item.product.saleMode === "granel" ? item.qty : null,
+            discountPercent: item.discountPercent || 0,
             imei: productRequiresImei(item.product)
               ? (checkoutImeis[item.product.id] ?? []).slice(0, phoneUnits(item.qty)).map(imeiPairText).filter(Boolean).join(" ; ")
               : "",
@@ -1795,12 +1888,14 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
           qty: i.qty,
           weight: i.weight,
           unitPrice: i.product.sellPrice,
-          lineTotal: i.product.sellPrice * i.qty,
+          discountPercent: i.discountPercent || 0,
+          lineTotal: cartLineTotal(i),
           imei: productRequiresImei(i.product)
             ? (checkoutImeis[i.product.id] ?? []).slice(0, phoneUnits(i.qty)).map(imeiPairText).filter(Boolean).join(" ; ")
             : undefined,
         })),
         total,
+        discountTotal,
         paid: paidNum,
         change,
         payment,
@@ -1896,7 +1991,7 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
             ref={barcodeRef}
             value={search}
             onChange={e => setSearch(e.target.value)}
-            placeholder="Buscar producto o escanear código de barras..."
+            placeholder="Buscar producto o escanear… (usa % ej. %leche)"
             className="w-full rounded-2xl border-2 border-brand-200 bg-white/90 px-5 py-4 text-base font-medium shadow-card outline-none transition focus:border-brand-500 focus:ring-4 focus:ring-brand-500/15"
           />
           <span className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-300 text-xl">⌕</span>
@@ -1949,11 +2044,60 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
         {/* Client selector */}
         <Card className="p-4">
           <p className="text-sm font-semibold text-slate-700 mb-2">Cliente (opcional)</p>
-          <select value={clientId ?? ""} onChange={e => updateActive({ clientId: e.target.value ? Number(e.target.value) : null })}
-            className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none transition focus:border-brand-400 focus:ring-4 focus:ring-brand-500/15">
-            <option value="">Sin cliente registrado</option>
-            {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
+          <Input
+            placeholder="Buscar por cédula, nombre o apellido (usa %)"
+            value={clientSearch}
+            onChange={e => setClientSearch(e.target.value)}
+            className="mb-2"
+          />
+          {selectedClient && (
+            <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-brand-100 bg-brand-50 px-3 py-2 text-sm">
+              <div className="min-w-0">
+                <p className="truncate font-semibold text-navy-900">{selectedClient.name}</p>
+                <p className="truncate text-xs text-slate-500">
+                  {selectedClient.idNumber ? `Cédula ${selectedClient.idNumber}` : "Sin cédula"}
+                  {selectedClient.phone ? ` · ${selectedClient.phone}` : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="shrink-0 text-xs font-semibold text-slate-500 hover:text-red-600"
+                onClick={() => {
+                  updateActive({ clientId: null });
+                  setClientSearch("");
+                }}
+              >
+                Quitar
+              </button>
+            </div>
+          )}
+          <div className="max-h-40 overflow-y-auto rounded-xl border border-slate-100">
+            {!clientSearch.trim() && !selectedClient && (
+              <p className="px-3 py-2 text-xs text-slate-400">Escribe cédula o parte del nombre para filtrar.</p>
+            )}
+            {clientSearch.trim() && filteredClients.length === 0 && (
+              <p className="px-3 py-2 text-xs text-slate-400">Sin clientes que coincidan.</p>
+            )}
+            {filteredClients.slice(0, 12).map(c => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => {
+                  updateActive({ clientId: c.id });
+                  setClientSearch("");
+                }}
+                className={`flex w-full flex-col items-start gap-0.5 border-b border-slate-50 px-3 py-2 text-left text-sm transition last:border-0 hover:bg-brand-50 ${
+                  clientId === c.id ? "bg-brand-50" : "bg-white"
+                }`}
+              >
+                <span className="font-medium text-slate-800">{c.name}</span>
+                <span className="text-xs text-slate-400">
+                  {c.idNumber ? `Cédula ${c.idNumber}` : "Sin cédula"}
+                  {c.phone ? ` · ${c.phone}` : ""}
+                </span>
+              </button>
+            ))}
+          </div>
         </Card>
       </div>
 
@@ -2010,28 +2154,56 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
                 const isBulk = item.product.saleMode === "granel";
                 const step = isBulk ? 0.1 : 1;
                 const minQty = isBulk ? 0.1 : 1;
+                const lineTotal = cartLineTotal(item);
+                const hasDiscount = (item.discountPercent || 0) > 0;
                 return (
-                <div key={item.product.id} className="flex items-center gap-2 py-2.5 border-b border-slate-50 group">
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium text-slate-800 truncate">{item.product.name}</p>
-                    <p className="text-xs text-slate-400">{isBulk ? `${item.qty}kg` : `×${item.qty}`} · {fmt(item.product.sellPrice * item.qty)}</p>
+                <div key={item.product.id} className="flex flex-col gap-1.5 py-2.5 border-b border-slate-50 group">
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1 min-w-0">
+                      <p className="text-sm font-medium text-slate-800 truncate">{item.product.name}</p>
+                      <p className="text-xs text-slate-400">
+                        {isBulk ? `${item.qty}kg` : `×${item.qty}`}
+                        {" · "}
+                        {hasDiscount ? (
+                          <>
+                            <span className="line-through">{fmt(cartLineGross(item))}</span>
+                            {" "}
+                            <span className="font-semibold text-emerald-700">{fmt(lineTotal)}</span>
+                          </>
+                        ) : (
+                          fmt(lineTotal)
+                        )}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button onClick={() => updateActive(t => ({
+                        cart: t.cart.map(i => i.product.id === item.product.id
+                          ? { ...i, qty: Math.max(minQty, Math.round((i.qty - step) * 100) / 100) }
+                          : i),
+                      }))}
+                        className="w-6 h-6 rounded bg-slate-100 text-slate-600 hover:bg-slate-200 text-sm flex items-center justify-center">−</button>
+                      <span className="text-sm w-7 text-center font-semibold">{isBulk ? item.qty.toFixed(2) : item.qty}</span>
+                      <button onClick={() => updateActive(t => ({
+                        cart: t.cart.map(i => i.product.id === item.product.id
+                          ? { ...i, qty: Math.round((i.qty + step) * 100) / 100 }
+                          : i),
+                      }))}
+                        className="w-6 h-6 rounded bg-slate-100 text-slate-600 hover:bg-slate-200 text-sm flex items-center justify-center">+</button>
+                      <button onClick={() => removeFromCart(item.product.id)} className="w-6 h-6 text-red-400 hover:text-red-600 ml-1 opacity-0 group-hover:opacity-100 transition">×</button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1">
-                    <button onClick={() => updateActive(t => ({
-                      cart: t.cart.map(i => i.product.id === item.product.id
-                        ? { ...i, qty: Math.max(minQty, Math.round((i.qty - step) * 100) / 100) }
-                        : i),
-                    }))}
-                      className="w-6 h-6 rounded bg-slate-100 text-slate-600 hover:bg-slate-200 text-sm flex items-center justify-center">−</button>
-                    <span className="text-sm w-7 text-center font-semibold">{isBulk ? item.qty.toFixed(2) : item.qty}</span>
-                    <button onClick={() => updateActive(t => ({
-                      cart: t.cart.map(i => i.product.id === item.product.id
-                        ? { ...i, qty: Math.round((i.qty + step) * 100) / 100 }
-                        : i),
-                    }))}
-                      className="w-6 h-6 rounded bg-slate-100 text-slate-600 hover:bg-slate-200 text-sm flex items-center justify-center">+</button>
-                    <button onClick={() => removeFromCart(item.product.id)} className="w-6 h-6 text-red-400 hover:text-red-600 ml-1 opacity-0 group-hover:opacity-100 transition">×</button>
-                  </div>
+                  <label className="flex items-center gap-2 text-xs text-slate-500">
+                    <span className="shrink-0">Desc. %</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={item.discountPercent || 0}
+                      onChange={e => setLineDiscount(item.product.id, e.target.value)}
+                      className="w-16 rounded-lg border border-slate-200 px-2 py-1 text-sm text-slate-800 outline-none focus:border-brand-400"
+                    />
+                  </label>
                 </div>
                 );
               })}
@@ -2041,8 +2213,14 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
           <div className="border-t border-slate-100 pt-3 mt-3">
             <div className="flex justify-between items-center mb-1">
               <span className="text-sm text-slate-500">Subtotal</span>
-              <span className="text-sm text-slate-700">{fmt(total)}</span>
+              <span className="text-sm text-slate-700">{fmt(subtotal)}</span>
             </div>
+            {discountTotal > 0 && (
+              <div className="flex justify-between items-center mb-1">
+                <span className="text-sm text-emerald-700">Descuentos</span>
+                <span className="text-sm font-semibold text-emerald-700">-{fmt(discountTotal)}</span>
+              </div>
+            )}
             <div className="flex justify-between items-center mb-4">
               <span className="font-bold text-slate-800">Total</span>
               <span className="font-display text-xl font-extrabold text-brand-700">{fmt(total)}</span>
@@ -2541,11 +2719,12 @@ function Integraciones() {
     printSaleTicket({
       code: "VTA-000000",
       items: [
-        { name: "Celular Samsung A07", qty: 1, unitPrice: 450000, lineTotal: 450000, imei: "351234567890123" },
-        { name: "Cable USB", qty: 1, unitPrice: 10000, lineTotal: 10000 },
+        { name: "Celular Samsung A07", qty: 1, unitPrice: 450000, discountPercent: 10, lineTotal: 405000, imei: "351234567890123" },
+        { name: "Cable USB", qty: 1, unitPrice: 10000, discountPercent: 0, lineTotal: 10000 },
       ],
-      total: 460000,
-      paid: 460000,
+      total: 415000,
+      discountTotal: 45000,
+      paid: 415000,
       change: 0,
       payment: "efectivo",
       clientName: "Cliente de prueba",
