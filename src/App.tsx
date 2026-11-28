@@ -42,7 +42,7 @@ interface DaySaleItem {
   activeQty: number;
   weight: number | null;
   unitPrice: number;
-  discountPercent?: number;
+  discount?: number;
   lineTotal: number;
   imei?: string;
 }
@@ -105,8 +105,8 @@ interface CartItem {
   product: Product;
   qty: number;
   weight?: number;
-  /** Descuento porcentual de la línea (0–100). */
-  discountPercent: number;
+  /** Descuento en pesos (COP) aplicado a la línea. */
+  discount: number;
 }
 
 function cartLineGross(item: CartItem): number {
@@ -114,8 +114,9 @@ function cartLineGross(item: CartItem): number {
 }
 
 function cartLineDiscount(item: CartItem): number {
-  const pct = Math.min(100, Math.max(0, Number(item.discountPercent) || 0));
-  return cartLineGross(item) * (pct / 100);
+  const gross = cartLineGross(item);
+  const value = Math.max(0, Number(item.discount) || 0);
+  return Math.min(gross, value);
 }
 
 function cartLineTotal(item: CartItem): number {
@@ -380,7 +381,7 @@ type SaleReceipt = {
     qty: number;
     weight?: number;
     unitPrice?: number;
-    discountPercent?: number;
+    discount?: number;
     lineTotal: number;
     imei?: string;
   }[];
@@ -403,16 +404,12 @@ function daySaleToReceipt(sale: DaySale): SaleReceipt {
     qty: item.activeQty > 0 ? item.activeQty : item.qty,
     weight: item.weight ?? undefined,
     unitPrice: item.unitPrice,
-    discountPercent: item.discountPercent || 0,
+    discount: item.discount || 0,
     lineTotal: item.lineTotal,
     imei: item.imei || undefined,
   }));
   const total = items.reduce((sum, item) => sum + item.lineTotal, 0);
-  const discountTotal = items.reduce((sum, item) => {
-    const gross = (item.unitPrice ?? 0) * item.qty;
-    const pct = item.discountPercent || 0;
-    return sum + gross * (pct / 100);
-  }, 0);
+  const discountTotal = items.reduce((sum, item) => sum + (item.discount || 0), 0);
   return {
     code: sale.ticket,
     items,
@@ -447,8 +444,8 @@ function printSaleTicket(sale: SaleReceipt) {
     .map(i => {
       const qtyLabel = i.weight != null ? `${i.qty} kg` : String(i.qty);
       const unit = i.unitPrice ?? (i.qty ? i.lineTotal / i.qty : i.lineTotal);
-      const disc = i.discountPercent && i.discountPercent > 0
-        ? `<div class="meta">Desc. ${i.discountPercent}%</div>`
+      const disc = i.discount && i.discount > 0
+        ? `<div class="meta">Desc. -${fmt(i.discount)}</div>`
         : "";
       const imei = i.imei ? `<div class="meta">${escapeHtml(formatStoredImei(i.imei))}</div>` : "";
       return `<tr>
@@ -459,10 +456,7 @@ function printSaleTicket(sale: SaleReceipt) {
     })
     .join("");
   const discountTotal = sale.discountTotal
-    ?? sale.items.reduce((sum, item) => {
-      const gross = (item.unitPrice ?? 0) * item.qty;
-      return sum + gross * ((item.discountPercent || 0) / 100);
-    }, 0);
+    ?? sale.items.reduce((sum, item) => sum + (item.discount || 0), 0);
   const when = sale.soldAt
     ? new Date(sale.soldAt).toLocaleString("es-CO")
     : new Date().toLocaleString("es-CO");
@@ -893,7 +887,7 @@ function Productos({ products, setProducts, categories, setCategories, movements
       )}
 
       <div className="flex gap-3 flex-wrap">
-        <Input placeholder="Buscar nombre o código (usa % ej. %leche)" value={search} onChange={e => setSearch(e.target.value)} className="w-full sm:w-72" />
+        <Input placeholder="Buscar: leche o %leche" value={search} onChange={e => setSearch(e.target.value)} className="w-full sm:w-72" />
         <Select value={catFilter} onChange={e => setCatFilter(e.target.value)}>
           {filterOpts.map(c => <option key={c}>{c}</option>)}
         </Select>
@@ -1151,8 +1145,8 @@ function Inventario({ products, setProducts, movements, setMovements }: {
 
       {tab === "stock" && (
         <>
-          <Input placeholder="Buscar nombre o código (usa % ej. %arroz)" value={search} onChange={e => setSearch(e.target.value)} className="w-full sm:w-72" />
-          <p className="text-xs text-slate-400">Solo productos que llevan inventario (unidad o granel con inventario). Usa % como comodín.</p>
+          <Input placeholder="Buscar: arroz o %arroz" value={search} onChange={e => setSearch(e.target.value)} className="w-full sm:w-72" />
+          <p className="text-xs text-slate-400">Solo productos con inventario. Puedes escribir parte del nombre o usar % (ej. %arroz).</p>
           <Card className="overflow-hidden">
             <table className="w-full text-sm">
               <thead>
@@ -1187,7 +1181,7 @@ function Inventario({ products, setProducts, movements, setMovements }: {
           <div className="flex flex-col gap-3">
             <Input
               label="Buscar producto"
-              placeholder="Parte del nombre o código (usa % ej. %leche)"
+              placeholder="Ej. leche o %leche"
               value={adjustSearch}
               onChange={e => {
                 const value = e.target.value;
@@ -1266,7 +1260,7 @@ function Inventario({ products, setProducts, movements, setMovements }: {
           <div className="flex gap-3 items-end flex-wrap">
             <Input
               label="Buscar producto"
-              placeholder="Parte del nombre o código (usa %)"
+              placeholder="Ej. arroz o %arroz"
               value={kardexSearch}
               onChange={e => {
                 const value = e.target.value;
@@ -1374,7 +1368,7 @@ function Clientes({ clients, setClients }: { clients: Client[]; setClients: (c: 
   return (
     <div className="p-4 sm:p-6 flex flex-col gap-5">
       <PageHeader title="Clientes" subtitle={`${clients.length} clientes`} actions={<Button onClick={() => setShowModal(true)}>+ Agregar cliente</Button>} />
-      <Input placeholder="Buscar nombre, cédula o teléfono (usa %)" value={search} onChange={e => setSearch(e.target.value)} className="w-full sm:w-72" />
+      <Input placeholder="Buscar nombre, cédula o teléfono" value={search} onChange={e => setSearch(e.target.value)} className="w-full sm:w-72" />
       <Card className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead><tr className="bg-slate-50 border-b border-slate-100">
@@ -1674,7 +1668,7 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
       const ex = t.cart.find(i => i.product.id === p.id);
       const cart = ex
         ? t.cart.map(i => i.product.id === p.id ? { ...i, qty: i.qty + qty } : i)
-        : [...t.cart, { product: p, qty, weight: isBulk ? qty : undefined, discountPercent: 0 }];
+        : [...t.cart, { product: p, qty, weight: isBulk ? qty : undefined, discount: 0 }];
       return { cart };
     });
     setSearch("");
@@ -1685,9 +1679,13 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
 
   const setLineDiscount = (productId: number, value: string) => {
     const parsed = Number(value);
-    const discountPercent = Number.isFinite(parsed) ? Math.min(100, Math.max(0, parsed)) : 0;
     updateActive(t => ({
-      cart: t.cart.map(i => i.product.id === productId ? { ...i, discountPercent } : i),
+      cart: t.cart.map(i => {
+        if (i.product.id !== productId) return i;
+        const maxDiscount = cartLineGross(i);
+        const discount = Number.isFinite(parsed) ? Math.min(maxDiscount, Math.max(0, parsed)) : 0;
+        return { ...i, discount };
+      }),
     }));
   };
 
@@ -1872,7 +1870,7 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
             productId: item.product.id,
             qty: item.qty,
             weight: item.product.saleMode === "granel" ? item.qty : null,
-            discountPercent: item.discountPercent || 0,
+            discount: item.discount || 0,
             imei: productRequiresImei(item.product)
               ? (checkoutImeis[item.product.id] ?? []).slice(0, phoneUnits(item.qty)).map(imeiPairText).filter(Boolean).join(" ; ")
               : "",
@@ -1888,7 +1886,7 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
           qty: i.qty,
           weight: i.weight,
           unitPrice: i.product.sellPrice,
-          discountPercent: i.discountPercent || 0,
+          discount: i.discount || 0,
           lineTotal: cartLineTotal(i),
           imei: productRequiresImei(i.product)
             ? (checkoutImeis[i.product.id] ?? []).slice(0, phoneUnits(i.qty)).map(imeiPairText).filter(Boolean).join(" ; ")
@@ -1991,7 +1989,7 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
             ref={barcodeRef}
             value={search}
             onChange={e => setSearch(e.target.value)}
-            placeholder="Buscar producto o escanear… (usa % ej. %leche)"
+            placeholder="Buscar o escanear… (ej. leche o %leche)"
             className="w-full rounded-2xl border-2 border-brand-200 bg-white/90 px-5 py-4 text-base font-medium shadow-card outline-none transition focus:border-brand-500 focus:ring-4 focus:ring-brand-500/15"
           />
           <span className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-300 text-xl">⌕</span>
@@ -2045,7 +2043,7 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
         <Card className="p-4">
           <p className="text-sm font-semibold text-slate-700 mb-2">Cliente (opcional)</p>
           <Input
-            placeholder="Buscar por cédula, nombre o apellido (usa %)"
+            placeholder="Buscar por cédula, nombre o apellido"
             value={clientSearch}
             onChange={e => setClientSearch(e.target.value)}
             className="mb-2"
@@ -2155,7 +2153,7 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
                 const step = isBulk ? 0.1 : 1;
                 const minQty = isBulk ? 0.1 : 1;
                 const lineTotal = cartLineTotal(item);
-                const hasDiscount = (item.discountPercent || 0) > 0;
+                const hasDiscount = (item.discount || 0) > 0;
                 return (
                 <div key={item.product.id} className="flex flex-col gap-1.5 py-2.5 border-b border-slate-50 group">
                   <div className="flex items-center gap-2">
@@ -2193,15 +2191,15 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
                     </div>
                   </div>
                   <label className="flex items-center gap-2 text-xs text-slate-500">
-                    <span className="shrink-0">Desc. %</span>
+                    <span className="shrink-0">Desc. $</span>
                     <input
                       type="number"
                       min={0}
-                      max={100}
-                      step={1}
-                      value={item.discountPercent || 0}
+                      max={cartLineGross(item)}
+                      step={100}
+                      value={item.discount || 0}
                       onChange={e => setLineDiscount(item.product.id, e.target.value)}
-                      className="w-16 rounded-lg border border-slate-200 px-2 py-1 text-sm text-slate-800 outline-none focus:border-brand-400"
+                      className="w-24 rounded-lg border border-slate-200 px-2 py-1 text-sm text-slate-800 outline-none focus:border-brand-400"
                     />
                   </label>
                 </div>
@@ -2719,8 +2717,8 @@ function Integraciones() {
     printSaleTicket({
       code: "VTA-000000",
       items: [
-        { name: "Celular Samsung A07", qty: 1, unitPrice: 450000, discountPercent: 10, lineTotal: 405000, imei: "351234567890123" },
-        { name: "Cable USB", qty: 1, unitPrice: 10000, discountPercent: 0, lineTotal: 10000 },
+        { name: "Celular Samsung A07", qty: 1, unitPrice: 450000, discount: 45000, lineTotal: 405000, imei: "351234567890123" },
+        { name: "Cable USB", qty: 1, unitPrice: 10000, discount: 0, lineTotal: 10000 },
       ],
       total: 415000,
       discountTotal: 45000,
