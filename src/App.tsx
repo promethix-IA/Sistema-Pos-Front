@@ -887,7 +887,7 @@ function Productos({ products, setProducts, categories, setCategories, movements
       )}
 
       <div className="flex gap-3 flex-wrap">
-        <Input placeholder="Buscar: leche o %leche" value={search} onChange={e => setSearch(e.target.value)} className="w-full sm:w-72" />
+        <Input placeholder="Buscar por cualquier parte del nombre o código…" value={search} onChange={e => setSearch(e.target.value)} className="w-full sm:w-96" />
         <Select value={catFilter} onChange={e => setCatFilter(e.target.value)}>
           {filterOpts.map(c => <option key={c}>{c}</option>)}
         </Select>
@@ -1145,8 +1145,16 @@ function Inventario({ products, setProducts, movements, setMovements }: {
 
       {tab === "stock" && (
         <>
-          <Input placeholder="Buscar: arroz o %arroz" value={search} onChange={e => setSearch(e.target.value)} className="w-full sm:w-72" />
-          <p className="text-xs text-slate-400">Solo productos con inventario. Puedes escribir parte del nombre o usar % (ej. %arroz).</p>
+          <Input
+            placeholder="Buscar por cualquier parte del nombre o código…"
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            className="w-full sm:w-96"
+          />
+          <p className="text-xs text-slate-400">
+            No hace falta el inicio del nombre: con “cola” encuentras “Coca Cola”. El % es opcional.
+            {search.trim() ? ` · ${filteredStock.length} resultado${filteredStock.length === 1 ? "" : "s"}` : ""}
+          </p>
           <Card className="overflow-hidden">
             <table className="w-full text-sm">
               <thead>
@@ -1170,7 +1178,11 @@ function Inventario({ products, setProducts, movements, setMovements }: {
                 ))}
               </tbody>
             </table>
-            {filteredStock.length === 0 && <p className="text-center text-slate-400 py-10 text-sm">Sin productos con inventario</p>}
+            {filteredStock.length === 0 && (
+              <p className="text-center text-slate-400 py-10 text-sm">
+                {search.trim() ? "Ningún producto coincide con esa búsqueda" : "Sin productos con inventario"}
+              </p>
+            )}
           </Card>
         </>
       )}
@@ -1181,7 +1193,7 @@ function Inventario({ products, setProducts, movements, setMovements }: {
           <div className="flex flex-col gap-3">
             <Input
               label="Buscar producto"
-              placeholder="Ej. leche o %leche"
+              placeholder="Cualquier parte del nombre… ej. cola, diana, %leche"
               value={adjustSearch}
               onChange={e => {
                 const value = e.target.value;
@@ -1194,16 +1206,60 @@ function Inventario({ products, setProducts, movements, setMovements }: {
                 }
               }}
             />
-            <Select label="Producto" value={adjust.productId} onChange={e => setAdjust({ ...adjust, productId: e.target.value })}>
-              <option value="">{adjustSearch.trim() ? "Sin coincidencias…" : "Seleccionar producto…"}</option>
-              {adjustProducts.map(p => (
-                <option key={p.id} value={p.id}>
-                  {p.code} — {p.name} (stock {p.stock}{p.saleMode === "granel" ? " kg" : ""})
-                </option>
-              ))}
-            </Select>
-            {adjustSearch.trim() && (
-              <p className="text-xs text-slate-400">{adjustProducts.length} producto{adjustProducts.length === 1 ? "" : "s"} encontrado{adjustProducts.length === 1 ? "" : "s"}</p>
+            {(() => {
+              const selected = inventoried.find(p => String(p.id) === adjust.productId);
+              if (!selected) return null;
+              return (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-brand-100 bg-brand-50 px-3 py-2 text-sm">
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-navy-900">{selected.name}</p>
+                    <p className="truncate text-xs text-slate-500">
+                      {selected.code} · stock {selected.stock}{selected.saleMode === "granel" ? " kg" : ""}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="shrink-0 text-xs font-semibold text-slate-500 hover:text-red-600"
+                    onClick={() => {
+                      setAdjust(prev => ({ ...prev, productId: "" }));
+                      setAdjustSearch("");
+                    }}
+                  >
+                    Quitar
+                  </button>
+                </div>
+              );
+            })()}
+            {(adjustSearch.trim() || !adjust.productId) && (
+              <div className="max-h-48 overflow-y-auto rounded-xl border border-slate-100">
+                {!adjustSearch.trim() && !adjust.productId && (
+                  <p className="px-3 py-2 text-xs text-slate-400">Escribe parte del nombre o código para filtrar.</p>
+                )}
+                {adjustSearch.trim() && adjustProducts.length === 0 && (
+                  <p className="px-3 py-2 text-xs text-slate-400">Sin productos que coincidan.</p>
+                )}
+                {adjustProducts.slice(0, 30).map(p => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      setAdjust(prev => ({ ...prev, productId: String(p.id) }));
+                      setAdjustSearch("");
+                    }}
+                    className={`flex w-full flex-col items-start gap-0.5 border-b border-slate-50 px-3 py-2 text-left text-sm transition last:border-0 hover:bg-brand-50 ${
+                      adjust.productId === String(p.id) ? "bg-brand-50" : "bg-white"
+                    }`}
+                  >
+                    <span className="font-medium text-slate-800">{p.name}</span>
+                    <span className="text-xs text-slate-400">
+                      {p.code} · stock {p.stock}{p.saleMode === "granel" ? " kg" : ""}
+                    </span>
+                  </button>
+                ))}
+                {adjustSearch.trim() && adjustProducts.length > 30 && (
+                  <p className="px-3 py-2 text-xs text-slate-400">Mostrando 30 de {adjustProducts.length}. Afina la búsqueda.</p>
+                )}
+              </div>
             )}
             <Select label="Tipo de ajuste" value={adjust.mode} onChange={e => setAdjust({ ...adjust, mode: e.target.value as "set" | "delta" })}>
               <option value="set">Fijar cantidad absoluta</option>
@@ -1260,13 +1316,14 @@ function Inventario({ products, setProducts, movements, setMovements }: {
           <div className="flex gap-3 items-end flex-wrap">
             <Input
               label="Buscar producto"
-              placeholder="Ej. arroz o %arroz"
+              placeholder="Cualquier parte del nombre…"
               value={kardexSearch}
               onChange={e => {
                 const value = e.target.value;
                 setKardexSearch(value);
                 const matches = inventoried.filter(p => matchesAny(value, p.name, p.code));
                 if (matches.length === 1) setKardexId(String(matches[0].id));
+                else if (kardexId && !matches.some(p => String(p.id) === kardexId)) setKardexId("");
               }}
               className="w-full sm:w-64"
             />
@@ -1989,7 +2046,7 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
             ref={barcodeRef}
             value={search}
             onChange={e => setSearch(e.target.value)}
-            placeholder="Buscar o escanear… (ej. leche o %leche)"
+            placeholder="Buscar o escanear… (cualquier parte del nombre)"
             className="w-full rounded-2xl border-2 border-brand-200 bg-white/90 px-5 py-4 text-base font-medium shadow-card outline-none transition focus:border-brand-500 focus:ring-4 focus:ring-brand-500/15"
           />
           <span className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-300 text-xl">⌕</span>
