@@ -105,16 +105,25 @@ interface CartItem {
   product: Product;
   qty: number;
   weight?: number;
-  /** Descuento en pesos (COP) aplicado a la línea. */
+  /** Descuento en pesos (COP) aplicado a la línea, cuando discountMode es "cop". */
   discount: number;
+  /** Cómo escribe el cajero el descuento: en pesos ("cop", por defecto) o en porcentaje ("pct"). */
+  discountMode?: "cop" | "pct";
+  /** Porcentaje de descuento (0–100), cuando discountMode es "pct". */
+  discountPercent?: number;
 }
 
 function cartLineGross(item: CartItem): number {
   return item.product.sellPrice * item.qty;
 }
 
+/** Descuento de la línea en pesos. Es lo que se envía al API y sale en el ticket. */
 function cartLineDiscount(item: CartItem): number {
   const gross = cartLineGross(item);
+  if (item.discountMode === "pct") {
+    const pct = Math.min(100, Math.max(0, Number(item.discountPercent) || 0));
+    return Math.min(gross, Math.round(gross * pct / 100));
+  }
   const value = Math.max(0, Number(item.discount) || 0);
   return Math.min(gross, value);
 }
@@ -1739,12 +1748,24 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
     updateActive(t => ({
       cart: t.cart.map(i => {
         if (i.product.id !== productId) return i;
+        if (i.discountMode === "pct") {
+          const discountPercent = Number.isFinite(parsed) ? Math.min(100, Math.max(0, parsed)) : 0;
+          return { ...i, discountPercent };
+        }
         const maxDiscount = cartLineGross(i);
         const discount = Number.isFinite(parsed) ? Math.min(maxDiscount, Math.max(0, parsed)) : 0;
         return { ...i, discount };
       }),
     }));
   };
+
+  // Cambiar entre % y $ deja el descuento en 0 para no confundir un valor con el otro.
+  const setLineDiscountMode = (productId: number, discountMode: "cop" | "pct") =>
+    updateActive(t => ({
+      cart: t.cart.map(i => i.product.id === productId && (i.discountMode ?? "cop") !== discountMode
+        ? { ...i, discountMode, discount: 0, discountPercent: 0 }
+        : i),
+    }));
 
   const subtotal = cart.reduce((s, i) => s + cartLineGross(i), 0);
   const discountTotal = cart.reduce((s, i) => s + cartLineDiscount(i), 0);
@@ -1927,7 +1948,7 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
             productId: item.product.id,
             qty: item.qty,
             weight: item.product.saleMode === "granel" ? item.qty : null,
-            discount: item.discount || 0,
+            discount: cartLineDiscount(item),
             imei: productRequiresImei(item.product)
               ? (checkoutImeis[item.product.id] ?? []).slice(0, phoneUnits(item.qty)).map(imeiPairText).filter(Boolean).join(" ; ")
               : "",
@@ -1943,7 +1964,7 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
           qty: i.qty,
           weight: i.weight,
           unitPrice: i.product.sellPrice,
-          discount: i.discount || 0,
+          discount: cartLineDiscount(i),
           lineTotal: cartLineTotal(i),
           imei: productRequiresImei(i.product)
             ? (checkoutImeis[i.product.id] ?? []).slice(0, phoneUnits(i.qty)).map(imeiPairText).filter(Boolean).join(" ; ")
@@ -2210,7 +2231,7 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
                 const step = isBulk ? 0.1 : 1;
                 const minQty = isBulk ? 0.1 : 1;
                 const lineTotal = cartLineTotal(item);
-                const hasDiscount = (item.discount || 0) > 0;
+                const hasDiscount = cartLineDiscount(item) > 0;
                 return (
                 <div key={item.product.id} className="flex flex-col gap-1.5 py-2.5 border-b border-slate-50 group">
                   <div className="flex items-center gap-2">
@@ -2247,18 +2268,35 @@ function Ventas({ products, setProducts, clients, setClients, movements, setMove
                       <button onClick={() => removeFromCart(item.product.id)} className="w-6 h-6 text-red-400 hover:text-red-600 ml-1 opacity-0 group-hover:opacity-100 transition">×</button>
                     </div>
                   </div>
-                  <label className="flex items-center gap-2 text-xs text-slate-500">
-                    <span className="shrink-0">Desc. $</span>
+                  <div className="flex items-center gap-2 text-xs text-slate-500">
+                    <span className="shrink-0">Desc.</span>
                     <input
                       type="number"
                       min={0}
-                      max={cartLineGross(item)}
-                      step={100}
-                      value={item.discount || 0}
+                      max={item.discountMode === "pct" ? 100 : cartLineGross(item)}
+                      step={item.discountMode === "pct" ? 1 : 100}
+                      value={(item.discountMode === "pct" ? item.discountPercent : item.discount) || 0}
                       onChange={e => setLineDiscount(item.product.id, e.target.value)}
-                      className="w-24 rounded-lg border border-slate-200 px-2 py-1 text-sm text-slate-800 outline-none focus:border-brand-400"
+                      aria-label={item.discountMode === "pct" ? "Descuento en porcentaje" : "Descuento en pesos"}
+                      className="w-20 rounded-lg border border-slate-200 px-2 py-1 text-sm text-slate-800 outline-none focus:border-brand-400"
                     />
-                  </label>
+                    <div className="flex overflow-hidden rounded-lg border border-slate-200" role="group" aria-label="Tipo de descuento">
+                      {(["pct", "cop"] as const).map(mode => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => setLineDiscountMode(item.product.id, mode)}
+                          aria-pressed={(item.discountMode ?? "cop") === mode}
+                          className={`px-2 py-1 text-xs font-semibold transition ${(item.discountMode ?? "cop") === mode ? "bg-brand-600 text-white" : "bg-white text-slate-500 hover:bg-slate-100"}`}
+                        >
+                          {mode === "pct" ? "%" : "$"}
+                        </button>
+                      ))}
+                    </div>
+                    {item.discountMode === "pct" && cartLineDiscount(item) > 0 ? (
+                      <span className="text-slate-600">-{fmt(cartLineDiscount(item))}</span>
+                    ) : null}
+                  </div>
                 </div>
                 );
               })}
