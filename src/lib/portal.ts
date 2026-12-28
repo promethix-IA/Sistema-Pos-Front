@@ -20,8 +20,16 @@ export function goToPortal(path: "/login" | "/dashboard" | "/logout" = "/dashboa
   window.location.replace(`${PORTAL_URL}${path}`);
 }
 
+// El token es de un solo uso: el canje se hace una vez aunque React arranque dos veces.
+let exchange: Promise<string | null> | null = null;
+
 /** Si la página se abrió desde el portal, canjea el token por la sesión. Devuelve el error, o null. */
-export async function consumeSsoToken(): Promise<string | null> {
+export function consumeSsoToken(): Promise<string | null> {
+  if (!exchange) exchange = runExchange();
+  return exchange;
+}
+
+async function runExchange(): Promise<string | null> {
   if (!PORTAL_ENABLED || window.location.pathname !== SSO_PATH) return null;
   const token = new URLSearchParams(window.location.hash.slice(1)).get("token") || "";
   // El token es de un solo uso: se quita de la barra de direcciones y del historial de inmediato.
