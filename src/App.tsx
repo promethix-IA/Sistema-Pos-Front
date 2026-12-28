@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState, useRef, type ReactNode } from "react";
 import { LoginScreen } from "./components/LoginScreen";
+import { RecoverPassword } from "./components/RecoverPassword";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { AsistenteIA } from "./components/AsistenteIA";
 import { CierreCaja } from "./components/CierreCaja";
@@ -11,6 +12,7 @@ import { Software } from "./features/admin/Software";
 import { api, ApiError } from "./lib/api";
 import { fmt } from "./lib/money";
 import { API_URL } from "./lib/config";
+import { consumeSsoToken, goToPortal, isRecoverPage, PORTAL_ENABLED } from "./lib/portal";
 import { authHeaders, BUSINESS_ROLES, modulesForRole, restoreSession, roleLabel, signOut, type UserRole } from "./lib/auth";
 import {
   bindProductSettings,
@@ -677,6 +679,19 @@ function Sidebar({ active, onNav, email, onLogout, open, collapsed, onToggle, it
             <p className="truncate font-semibold text-white">{email}</p>
       </div>
       </div>
+        {PORTAL_ENABLED ? (
+          <button
+            type="button"
+            onClick={() => goToPortal("/dashboard")}
+            title="Volver al portal"
+            className={`w-full rounded-2xl border border-white/15 bg-white/8 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-white/15 ${collapsed ? "lg:grid lg:size-10 lg:place-items-center lg:px-0 lg:py-0" : ""}`}
+          >
+            <svg className={`size-4 shrink-0 ${collapsed ? "hidden lg:block" : "hidden"}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M4 5h6v6H4zM14 5h6v6h-6zM4 15h6v4H4zM14 15h6v4h-6z" />
+            </svg>
+            <span className={collapsed ? "lg:hidden" : ""}>Volver al portal</span>
+          </button>
+        ) : null}
         <button
           type="button"
           onClick={onLogout}
@@ -691,6 +706,43 @@ function Sidebar({ active, onNav, email, onLogout, open, collapsed, onToggle, it
             </div>
           </div>
     </aside>
+  );
+}
+
+function PortalShell({ children }: { children: ReactNode }) {
+  return (
+    <div className="mesh-navy grid min-h-dvh place-items-center px-4 py-10">
+      <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-[var(--surface)] p-7 shadow-2xl">
+        <div className="mb-6 flex items-center gap-2.5 font-display text-lg font-bold tracking-tight text-navy-900">
+          <img src="/brand/promethixia-mark.svg" alt="" width={34} height={34} className="size-[34px]" />
+          Promethixia
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function PortalError({ message }: { message: string }) {
+  return (
+    <PortalShell>
+      <h1 className="text-xl font-bold text-navy-900">No pudimos abrir el POS</h1>
+      <p className="mt-2 text-sm text-slate-600" role="alert">{message}</p>
+      <Button className="mt-6 w-full" onClick={() => goToPortal("/dashboard")}>Volver al portal</Button>
+    </PortalShell>
+  );
+}
+
+/** /recuperar: el cambio de contraseña sigue en el POS; el back se la pasa al portal. */
+function RecoverPage() {
+  return (
+    <PortalShell>
+      <RecoverPassword
+        initialEmail=""
+        onCancel={() => goToPortal("/login")}
+        onDone={() => goToPortal("/login")}
+      />
+    </PortalShell>
   );
 }
 
@@ -3431,6 +3483,7 @@ export default function App() {
   const [sessionRole, setSessionRole] = useState<UserRole>("owner");
   const [sessionDesktopDownload, setSessionDesktopDownload] = useState(false);
   const [authReady, setAuthReady] = useState(false);
+  const [portalError, setPortalError] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [navCollapsed, setNavCollapsed] = useState(() => {
     try {
@@ -3449,7 +3502,11 @@ export default function App() {
   }, [navCollapsed]);
 
   useEffect(() => {
-    restoreSession()
+    consumeSsoToken()
+      .then((error) => {
+        setPortalError(error);
+        return restoreSession();
+      })
       .then((session) => {
         setSessionEmail(session?.user.email ?? null);
         setSessionRole(session?.user.role ?? "owner");
@@ -3500,6 +3557,18 @@ export default function App() {
     );
   }
 
+  if (!sessionEmail && PORTAL_ENABLED) {
+    // En la web se entra por el portal. Aquí solo queda recuperar la contraseña.
+    if (isRecoverPage()) return <RecoverPage />;
+    if (portalError) return <PortalError message={portalError} />;
+    goToPortal("/login");
+    return (
+      <div className="mesh-navy grid min-h-dvh place-items-center">
+        <img src="/brand/promethixia-mark.svg" alt="" width={72} height={72} className="size-16 animate-shimmer drop-shadow-[0_12px_28px_rgba(59,130,246,0.45)]" />
+      </div>
+    );
+  }
+
   if (!sessionEmail) {
     return (
       <LoginScreen
@@ -3540,6 +3609,8 @@ export default function App() {
           void signOut().then(() => {
             bindTicketCache("");
             bindProductSettings("");
+            // Cerrar sesión aquí también la cierra en el portal.
+            if (PORTAL_ENABLED) return goToPortal("/logout");
             setSessionEmail(null);
             setSessionRole("owner");
             setSessionDesktopDownload(false);

@@ -37,7 +37,7 @@ export default defineConfig(({ mode }) => {
       strictPort: true,
       proxy: {
         '/api': {
-          target: 'http://127.0.0.1:8000',
+          target: process.env.POS_API_PROXY || 'http://127.0.0.1:8000',
           changeOrigin: true,
           timeout: 600_000,
           proxyTimeout: 600_000,
